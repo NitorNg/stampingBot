@@ -1,0 +1,40 @@
+services:
+  - type: web
+    name: stampingbot-api
+    runtime: docker
+    rootDir: apps/api
+    dockerfilePath: ./Dockerfile
+    region: singapore
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: ENV
+        value: production
+      - key: APP_BASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_TTL_SECONDS
+        value: "7200"
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_DATABASE_URL
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_BOT_USERNAME
+        sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        generateValue: true
+      - key: PLATFORM_ADMIN_TELEGRAM_IDS
+        sync: false
+      - key: SDM_META_KEYS_JSON
+        sync: false
+      - key: ACTIVE_SDM_META_KEY_VERSION
+        value: v1
+      - key: KEK_KEYS_JSON
+        sync: false
+      - key: ACTIVE_KEK_VERSION
+        value: "1"
