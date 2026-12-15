@@ -3,6 +3,7 @@ import {
   ApiClientError,
   authWithTelegram,
   createPlatformShop,
+  exchangeMagicLink,
   fetchPlatformCards,
   fetchPlatformShops,
   getStoredSessionToken,
@@ -47,8 +48,14 @@ export function PlatformAdmin({ onNavigate }: PlatformAdminProps) {
     let cancelled = false;
     async function init() {
       initTelegramWebApp();
+      const params = new URLSearchParams(window.location.search);
+      const magic = params.get("magic");
       try {
-        if (!getStoredSessionToken()) {
+        if (magic) {
+          await exchangeMagicLink(magic);
+          if (cancelled) return;
+          window.history.replaceState({}, "", "/platform");
+        } else if (!getStoredSessionToken()) {
           const raw = getRawInitData();
           if (raw) {
             await authWithTelegram(raw);

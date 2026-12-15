@@ -21,6 +21,7 @@ const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) || "/
 const SESSION_TOKEN_KEY = "stampingbot_session_jwt";
 const PROCESSED_TAPS_KEY = "stampingbot_processed_start_params";
 
+const inFlightPreviews = new Map<string, Promise<TapResponse>>();
 const inFlightTaps = new Map<string, Promise<TapResponse>>();
 
 export class ApiClientError extends Error {
@@ -141,6 +142,34 @@ export async function authWithTelegram(initData: string): Promise<AuthResponse> 
   });
   setStoredSessionToken(data.session_token);
   return data;
+}
+
+export async function previewTap(initData: string, startParamKey: string): Promise<TapResponse> {
+  const existing = inFlightPreviews.get(startParamKey);
+  if (existing) return existing;
+
+  const promise = requestJson<TapResponse>("/tap/preview", {
+    method: "POST",
+    body: JSON.stringify({ init_data: initData }),
+  })
+    .then((res) => {
+      setStoredSessionToken(res.session_token);
+      if (
+        res.status === "ALREADY_CLAIMED" ||
+        res.status === "EXPIRED_TAP" ||
+        res.status === "BURST_LIMIT_REACHED" ||
+        res.status === "COOLDOWN_ACTIVE"
+      ) {
+        markStartParamProcessed(startParamKey);
+      }
+      return res;
+    })
+    .finally(() => {
+      inFlightPreviews.delete(startParamKey);
+    });
+
+  inFlightPreviews.set(startParamKey, promise);
+  return promise;
 }
 
 export async function submitTap(initData: string, startParamKey: string): Promise<TapResponse> {

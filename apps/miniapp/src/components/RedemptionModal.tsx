@@ -6,6 +6,7 @@ interface RedemptionModalProps {
   shopName: string;
   rewardTitle: string;
   accentColor: string;
+  accentTextColor?: string;
   activeRedemption: ActiveRedemption | null;
   submitting: boolean;
   errorMsg: string | null;
@@ -26,6 +27,7 @@ export function RedemptionModal({
   shopName,
   rewardTitle,
   accentColor,
+  accentTextColor = "#FFFFFF",
   activeRedemption,
   submitting,
   errorMsg,
@@ -75,8 +77,8 @@ export function RedemptionModal({
               type="button"
               disabled={submitting}
               onClick={onConfirm}
-              className="flex-1 rounded-xl px-4 py-3 text-sm font-semibold text-white disabled:opacity-50"
-              style={{ backgroundColor: accentColor }}
+              className="flex-1 rounded-xl px-4 py-3 text-sm font-semibold disabled:opacity-50"
+              style={{ backgroundColor: accentColor, color: accentTextColor }}
             >
               {submitting ? "Redeeming..." : "Redeem Now"}
             </button>

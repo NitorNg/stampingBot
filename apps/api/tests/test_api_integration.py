@@ -18,8 +18,8 @@ from app.crypto.sdm import generate_mock_sdm_payload
 from app.crypto.telegram import sign_telegram_init_data
 from app.db import get_db
 from app.main import create_app
-from app.models import LoyaltyBalance, NfcCard, QuestClaim, User
-from app.services.bot import send_telegram_message
+from app.models import LoyaltyBalance, NfcCard, QuestClaim, TotpClaim, User
+from app.services.bot import send_telegram_message, send_telegram_photo
 from tests.conftest import TEST_FILE_KEY_HEX, TEST_KEK_HEX, TEST_KEK_KEYS, TEST_META_KEY_HEX
 
 BOT_TOKEN = "123456789:INTEGRATION_TEST_BOT_TOKEN"
@@ -33,6 +33,7 @@ CUSTOMER_B_ID = 900011
 def _build_test_settings(*, env: str = "development") -> Settings:
     return Settings(
         env=env,  # type: ignore[arg-type]
+        dev_disable_init_data_expiry=False,
         app_base_url="https://app.example.com",
         jwt_secret="integration_test_jwt_secret_at_least_32_bytes_long",
         telegram_bot_token=BOT_TOKEN,
@@ -60,8 +61,9 @@ async def api_client(
     app.dependency_overrides[get_settings] = lambda: settings
 
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-        yield client, settings
+    with patch("app.services.bot.send_telegram_photo", new=AsyncMock(return_value=200)):
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            yield client, settings
 
 
 async def _auth_as(
@@ -217,17 +219,22 @@ async def test_full_e2e_onboarding_nfc_tap_redeem_and_barista_kiosk(
         headers=owner_headers,
         json={
             "theme_json": {
-                "bg_color": "#FFFFFF",
-                "card_color": "#18181B",
-                "accent_color": "#D97706",
-                "text_color": "#FAFAFA",
-                "logo_url": None,
-                "stamp_icon": "coffee",
+                "design_id": "matcha_house",
             }
         },
     )
     assert r_patch.status_code == 200
-    assert r_patch.json()["shop"]["theme_json"]["accent_color"] == "#D97706"
+    assert r_patch.json()["shop"]["theme_json"]["design_id"] == "matcha_house"
+    assert r_patch.json()["shop"]["theme_json"]["accent_color"] == "#2F5D3A"
+    assert r_patch.json()["shop"]["theme_json"]["stamp_icon"] == "leaf"
+
+    # Unknown ready-made preset is rejected
+    r_bad_design = await client.patch(
+        f"/api/v1/merchant/shops/{shop_id}",
+        headers=owner_headers,
+        json={"theme_json": {"design_id": "neon_rainbow"}},
+    )
+    assert r_bad_design.status_code == 422
 
     # 5. Customer A taps counters 1, 2, 3 -> STAMPED, STAMPED, REWARD_EARNED
     cust_token = ""
@@ -639,13 +646,36 @@ async def test_webhook_magic_link_bot_403_and_dev_endpoint_gating(
         assert r_id.status_code == 200
         assert sent_messages[-1] == (OWNER_ID, f"Your Telegram ID: {OWNER_ID}")
 
-        # /admin issues 1-time magic link
-        r_admin = await client.post(
+        # /merchant issues 1-time Merchant Admin magic link for shop owner
+        r_merchant = await client.post(
+            "/api/v1/telegram/webhook",
+            headers={"X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET},
+            json={"message": {"text": "/merchant", "from": {"id": OWNER_ID, "username": "owner"}}},
+        )
+        assert r_merchant.status_code == 200
+        merchant_magic_msg = sent_messages[-1][1]
+        assert "https://app.example.com/admin?magic=" in merchant_magic_msg
+
+        # /admin is restricted strictly to platform admins (shop owner is denied)
+        r_owner_admin = await client.post(
             "/api/v1/telegram/webhook",
             headers={"X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET},
             json={"message": {"text": "/admin", "from": {"id": OWNER_ID, "username": "owner"}}},
         )
-        assert r_admin.status_code == 200
+        assert r_owner_admin.status_code == 200
+        assert "restricted to platform administrators" in sent_messages[-1][1]
+
+        # /admin issues 1-time Platform Admin magic link for platform admin
+        r_plat_admin = await client.post(
+            "/api/v1/telegram/webhook",
+            headers={"X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET},
+            json={
+                "message": {"text": "/admin", "from": {"id": PLATFORM_ADMIN_ID, "username": "ops"}}
+            },
+        )
+        assert r_plat_admin.status_code == 200
+        plat_magic_msg = sent_messages[-1][1]
+        assert "https://app.example.com/platform?magic=" in plat_magic_msg
 
     async with session_factory() as sess:
         owner_row = (
@@ -653,11 +683,10 @@ async def test_webhook_magic_link_bot_403_and_dev_endpoint_gating(
         ).scalar_one()
         assert owner_row.bot_write_access is True
 
-    magic_msg = sent_messages[-1][1]
-    assert "https://app.example.com/admin?magic=" in magic_msg
-    raw_magic = magic_msg.split("magic=", 1)[1].strip()
+    raw_magic = merchant_magic_msg.split("magic=", 1)[1].strip()
+    raw_plat_magic = plat_magic_msg.split("magic=", 1)[1].strip()
 
-    # Exchange magic link -> valid JWT; 2nd exchange -> 401 MAGIC_LINK_EXPIRED
+    # Exchange merchant magic link -> valid JWT; 2nd exchange -> 401 MAGIC_LINK_EXPIRED
     r_ex1 = await client.post("/api/v1/auth/magic-link/exchange", json={"token": raw_magic})
     assert r_ex1.status_code == 200
     assert r_ex1.json()["user"]["telegram_id"] == OWNER_ID
@@ -666,11 +695,23 @@ async def test_webhook_magic_link_bot_403_and_dev_endpoint_gating(
     assert r_ex2.status_code == 401
     assert r_ex2.json()["error"]["code"] == "MAGIC_LINK_EXPIRED"
 
-    # Bot 403 Forbidden is cleanly swallowed
+    # Exchange platform admin magic link -> valid platform admin JWT
+    r_plat_ex = await client.post(
+        "/api/v1/auth/magic-link/exchange", json={"token": raw_plat_magic}
+    )
+    assert r_plat_ex.status_code == 200
+    assert r_plat_ex.json()["user"]["telegram_id"] == PLATFORM_ADMIN_ID
+    assert r_plat_ex.json()["user"]["is_platform_admin"] is True
+
+    # Bot 403 Forbidden is cleanly swallowed for both text and photo
     mock_http = AsyncMock(spec=httpx.AsyncClient)
     mock_http.post.return_value = httpx.Response(403, json={"ok": False})
     code = await send_telegram_message(BOT_TOKEN, CUSTOMER_A_ID, "hi", client=mock_http)
     assert code == 403
+    photo_code = await send_telegram_photo(
+        BOT_TOKEN, CUSTOMER_A_ID, b"\x89PNG\r\n\x1a\nfake", "Stamped!", client=mock_http
+    )
+    assert photo_code == 403
 
     # Dev-only /api/v1/dev/mock-tap works in development and is 404 in production
     uid_hex = "04DEADBEEF0001"
@@ -691,3 +732,205 @@ async def test_webhook_magic_link_bot_403_and_dev_endpoint_gating(
             json={"uid_hex": uid_hex, "counter": 1, "telegram_id": CUSTOMER_A_ID},
         )
         assert r_prod_dev.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_tap_preview_claim_and_telegram_photo_delivery(
+    api_client: tuple[httpx.AsyncClient, Settings],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Verify preview-before-claim (NFC + TOTP), Invariant 4 counter burn, and sendPhoto."""
+    client, _ = api_client
+
+    plat_auth = await _auth_as(client, PLATFORM_ADMIN_ID, "ops")
+    plat_headers = _bearer(str(plat_auth["session_token"]))
+    r_shop = await client.post(
+        "/api/v1/platform/shops",
+        headers=plat_headers,
+        json={
+            "slug": "photo-cafe",
+            "name": "Photo Cafe",
+            "owner_telegram_id": OWNER_ID,
+            "stamps_required": 4,
+            "reward_title": "Free Matcha",
+        },
+    )
+    assert r_shop.status_code == 201
+    shop_id = r_shop.json()["shop"]["id"]
+
+    owner_auth = await _auth_as(client, OWNER_ID, "owner")
+    owner_headers = _bearer(str(owner_auth["session_token"]))
+
+    # Configure preset design, tight burst limit (1), and enabled quest
+    r_cfg = await client.patch(
+        f"/api/v1/merchant/shops/{shop_id}",
+        headers=owner_headers,
+        json={
+            "theme_json": {"design_id": "roastery_cobalt"},
+            "burst_max_stamps": 1,
+            "burst_window_seconds": 60,
+            "cooldown_seconds": 3600,
+            "quests_json": [
+                {
+                    "id": "review_bonus",
+                    "type": "google_maps_review",
+                    "title": "Leave a Review",
+                    "description": "+1 bonus stamp",
+                    "url": "https://maps.google.com/?q=photo+cafe",
+                    "reward_stamps": 1,
+                    "min_visits": 1,
+                    "delay_seconds": 5,
+                    "enabled": True,
+                }
+            ],
+        },
+    )
+    assert r_cfg.status_code == 200
+
+    uid_hex = "04AABBCCDDEE77"
+    file_key = await _seed_unassigned_card(session_factory, uid_hex)
+    r_bind = await client.post(
+        f"/api/v1/merchant/shops/{shop_id}/cards/bind",
+        headers=owner_headers,
+        json={"uid_hex": uid_hex},
+    )
+    assert r_bind.status_code == 200
+
+    sent_photos: list[dict[str, object]] = []
+
+    async def _capture_photo(
+        bot_token: str,
+        chat_id: int,
+        photo_bytes: bytes,
+        caption: str,
+        *,
+        reply_markup: dict[str, object] | None = None,
+        filename: str = "stamp-card.png",
+        client: object = None,
+    ) -> int:
+        sent_photos.append(
+            {
+                "chat_id": chat_id,
+                "photo_bytes": photo_bytes,
+                "caption": caption,
+                "reply_markup": reply_markup,
+            }
+        )
+        return 200
+
+    with patch("app.services.bot.send_telegram_photo", side_effect=_capture_photo):
+        # 1. NFC preview -> READY_TO_CLAIM, counter NOT burned, no photo sent yet
+        p1 = generate_mock_sdm_payload(uid_hex, 1, bytes.fromhex(TEST_META_KEY_HEX), file_key)
+        init_1 = sign_telegram_init_data(
+            bot_token=BOT_TOKEN,
+            telegram_id=CUSTOMER_A_ID,
+            start_param=p1.start_param,
+            username="alice",
+        )
+        r_prev = await client.post("/api/v1/tap/preview", json={"init_data": init_1})
+        assert r_prev.status_code == 200, r_prev.text
+        prev_body = r_prev.json()
+        assert prev_body["status"] == "READY_TO_CLAIM"
+        assert prev_body["card"]["stamps"] == 0
+        assert prev_body["bot_write_access"] is False
+        assert len(sent_photos) == 0
+
+        async with session_factory() as sess:
+            card_row = (
+                await sess.execute(select(NfcCard).where(NfcCard.uid_hex == uid_hex))
+            ).scalar_one()
+            assert card_row.last_counter == 0
+
+        # 2. Explicit claim via POST /api/v1/tap -> STAMPED + sendPhoto dispatched (best-effort)
+        r_claim = await client.post("/api/v1/tap", json={"init_data": init_1})
+        assert r_claim.status_code == 200, r_claim.text
+        assert r_claim.json()["status"] == "STAMPED"
+        assert r_claim.json()["card"]["stamps"] == 1
+        cust_headers = _bearer(r_claim.json()["session_token"])
+
+        assert len(sent_photos) == 1
+        assert sent_photos[0]["chat_id"] == CUSTOMER_A_ID
+        assert bytes(sent_photos[0]["photo_bytes"]).startswith(b"\x89PNG\r\n\x1a\n")  # type: ignore[arg-type]
+        assert "Photo Cafe" in str(sent_photos[0]["caption"])
+        assert "1/4" in str(sent_photos[0]["caption"])
+        assert sent_photos[0]["reply_markup"] is not None
+
+        # 3. Preview during burst limit -> BURST_LIMIT_REACHED AND burns counter=2 (Invariant 4)
+        p2 = generate_mock_sdm_payload(uid_hex, 2, bytes.fromhex(TEST_META_KEY_HEX), file_key)
+        init_2 = sign_telegram_init_data(
+            bot_token=BOT_TOKEN,
+            telegram_id=CUSTOMER_A_ID,
+            start_param=p2.start_param,
+            username="alice",
+        )
+        r_burst = await client.post("/api/v1/tap/preview", json={"init_data": init_2})
+        assert r_burst.status_code == 200
+        assert r_burst.json()["status"] == "BURST_LIMIT_REACHED"
+        assert len(sent_photos) == 1  # No photo on rejected tap
+
+        async with session_factory() as sess:
+            card_row = (
+                await sess.execute(select(NfcCard).where(NfcCard.uid_hex == uid_hex))
+            ).scalar_one()
+            assert card_row.last_counter == 2
+
+        # 4. Barista TOTP QR preview (Customer B) -> READY_TO_CLAIM (no TotpClaim row) -> claim -> photo
+        r_ktok = await client.post(
+            f"/api/v1/merchant/shops/{shop_id}/kiosk-tokens",
+            headers=owner_headers,
+            json={"label": "Tablet"},
+        )
+        assert r_ktok.status_code == 201
+        raw_ktok = r_ktok.json()["raw_token"]
+        r_kstate = await client.get(
+            "/api/v1/barista/kiosk-state", headers={"X-Kiosk-Token": raw_ktok}
+        )
+        qr_url = r_kstate.json()["qr_steps"][0]["startapp_url"]
+        qr_start_param = urllib.parse.parse_qs(urllib.parse.urlparse(qr_url).query)["startapp"][0]
+
+        init_qr = sign_telegram_init_data(
+            bot_token=BOT_TOKEN,
+            telegram_id=CUSTOMER_B_ID,
+            start_param=qr_start_param,
+            username="bob",
+        )
+        r_qr_prev = await client.post("/api/v1/tap/preview", json={"init_data": init_qr})
+        assert r_qr_prev.status_code == 200
+        assert r_qr_prev.json()["status"] == "READY_TO_CLAIM"
+
+        async with session_factory() as sess:
+            totp_rows = (await sess.execute(select(TotpClaim))).scalars().all()
+            assert len(totp_rows) == 0
+
+        r_qr_claim = await client.post("/api/v1/tap", json={"init_data": init_qr})
+        assert r_qr_claim.status_code == 200
+        assert r_qr_claim.json()["status"] == "STAMPED"
+        assert len(sent_photos) == 2
+        assert sent_photos[1]["chat_id"] == CUSTOMER_B_ID
+
+        # 5. Bonus quest claim (Customer A) -> also sends updated stamped card PNG
+        r_qs = await client.post(
+            "/api/v1/shops/photo-cafe/quests/review_bonus/start", headers=cust_headers
+        )
+        assert r_qs.status_code == 200
+        async with session_factory() as sess:
+            qc = (
+                await sess.execute(
+                    select(QuestClaim).where(
+                        QuestClaim.telegram_id == CUSTOMER_A_ID,
+                        QuestClaim.quest_id == "review_bonus",
+                    )
+                )
+            ).scalar_one()
+            qc.started_at = datetime.now(UTC) - timedelta(seconds=30)
+            await sess.commit()
+
+        r_qc = await client.post(
+            "/api/v1/shops/photo-cafe/quests/review_bonus/claim", headers=cust_headers
+        )
+        assert r_qc.status_code == 200
+        assert r_qc.json()["card"]["stamps"] == 2
+        assert len(sent_photos) == 3
+        assert sent_photos[2]["chat_id"] == CUSTOMER_A_ID
+        assert bytes(sent_photos[2]["photo_bytes"]).startswith(b"\x89PNG\r\n\x1a\n")  # type: ignore[arg-type]
+        assert "2/4" in str(sent_photos[2]["caption"])

@@ -49,7 +49,7 @@ async def create_shop(
         id=shop_id,
         slug=body.slug,
         name=body.name,
-        theme_json=ThemeSchema().model_dump(),
+        theme_json=ThemeSchema().to_theme_dict(),
         quests_json=[],
         stamps_required=body.stamps_required,
         reward_title=body.reward_title,

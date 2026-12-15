@@ -1,3 +1,4 @@
+import { resolveCardDesign } from "../lib/cardDesigns";
 import type { CardBalance, ShopSummary, TapStatus } from "../lib/types";
 
 interface StampCardProps {
@@ -7,6 +8,9 @@ interface StampCardProps {
   retryAfterSeconds: number | null;
   animateNewestStamp: boolean;
   onRequestRedeem: () => void;
+  onClaimStamp?: () => void;
+  claimingStamp?: boolean;
+  claimError?: string | null;
 }
 
 function formatRetryTime(seconds: number): string {
@@ -55,14 +59,19 @@ function getStatusBanner(
 ): { tone: "accent" | "neutral" | "warn"; text: string } | null {
   if (!status) return null;
   switch (status) {
+    case "READY_TO_CLAIM":
+      return { tone: "neutral", text: "Card verified. Tap Claim Stamp below to add your stamp." };
     case "STAMPED":
-      return { tone: "accent", text: "+1 stamp added to your card." };
+      return { tone: "accent", text: "+1 stamp added! Sent your stamped card to Telegram." };
     case "REWARD_EARNED":
       return { tone: "accent", text: `Card complete! You unlocked: ${rewardTitle}.` };
     case "ALREADY_CLAIMED":
       return { tone: "neutral", text: "You already claimed this tap. Your balance is up to date." };
     case "EXPIRED_TAP":
-      return { tone: "neutral", text: "This tap link has already been used. Tap the counter card again to collect a stamp." };
+      return {
+        tone: "neutral",
+        text: "This tap link has already been used. Tap the counter card again to collect a stamp.",
+      };
     case "BURST_LIMIT_REACHED":
       return {
         tone: "warn",
@@ -85,15 +94,18 @@ export function StampCard({
   retryAfterSeconds,
   animateNewestStamp,
   onRequestRedeem,
+  onClaimStamp,
+  claimingStamp = false,
+  claimError = null,
 }: StampCardProps) {
-  const cardColor = shop.theme_json.card_color || "#111111";
-  const accentColor = shop.theme_json.accent_color || "#E05A2B";
-  const textColor = shop.theme_json.text_color || "#FFFFFF";
-  const stampIcon = shop.theme_json.stamp_icon || "coffee";
+  const design = resolveCardDesign(shop.theme_json);
   const totalSlots = Math.max(1, shop.stamps_required);
-  const filledCount = Math.min(card.stamps, totalSlots);
-  const remaining = Math.max(0, totalSlots - filledCount);
+  const showFullCompletedCard = tapStatus === "REWARD_EARNED" && card.stamps === 0;
+  const filledCount = showFullCompletedCard ? totalSlots : Math.min(card.stamps, totalSlots);
+  const remaining = Math.max(0, totalSlots - Math.min(card.stamps, totalSlots));
   const banner = getStatusBanner(tapStatus, retryAfterSeconds, shop.reward_title);
+  const isReadyToClaim = tapStatus === "READY_TO_CLAIM" && Boolean(onClaimStamp);
+  const willCompleteCard = isReadyToClaim && filledCount + 1 >= totalSlots;
 
   const gridColsClass =
     totalSlots <= 5
@@ -111,19 +123,19 @@ export function StampCard({
           style={{
             backgroundColor:
               banner.tone === "accent"
-                ? accentColor
+                ? design.accentColor
                 : banner.tone === "warn"
                   ? "#FEF3C7"
-                  : "#F4F4F5",
+                  : "#FFFFFF",
             borderColor:
               banner.tone === "accent"
-                ? accentColor
+                ? design.accentColor
                 : banner.tone === "warn"
                   ? "#F59E0B"
                   : "#D4D4D8",
             color:
               banner.tone === "accent"
-                ? "#FFFFFF"
+                ? design.accentTextColor
                 : banner.tone === "warn"
                   ? "#92400E"
                   : "#27272A",
@@ -133,34 +145,31 @@ export function StampCard({
         </div>
       )}
 
-      {/* Strictly flat loyalty card (zero gradients, zero heavy shadows) */}
+      {/* Strictly flat ready-made loyalty card (zero gradients, zero heavy shadows) */}
       <div
-        className="rounded-2xl border p-5"
+        className="rounded-2xl border-2 p-5"
         style={{
-          backgroundColor: cardColor,
-          color: textColor,
-          borderColor: cardColor,
+          backgroundColor: design.cardColor,
+          color: design.textColor,
+          borderColor: design.cardBorderColor,
         }}
       >
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            {shop.theme_json.logo_url ? (
-              <img
-                src={shop.theme_json.logo_url}
-                alt={shop.name}
-                className="h-10 w-10 rounded-lg border border-white/20 object-cover bg-white"
-              />
-            ) : (
-              <div
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-sm font-bold uppercase"
-                style={{ backgroundColor: accentColor, color: "#FFFFFF" }}
-              >
-                {shop.name.slice(0, 2)}
-              </div>
-            )}
+          <div className="flex min-w-0 items-center gap-3">
+            <div
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-sm font-bold uppercase"
+              style={{
+                backgroundColor: design.accentColor,
+                color: design.accentTextColor,
+              }}
+            >
+              {(shop.name.trim().slice(0, 2) || "CF").toUpperCase()}
+            </div>
             <div className="min-w-0">
               <h1 className="truncate text-lg font-semibold leading-tight">{shop.name}</h1>
-              <p className="truncate text-xs opacity-75">{shop.reward_title}</p>
+              <p className="truncate text-xs" style={{ color: design.mutedTextColor }}>
+                {shop.reward_title}
+              </p>
             </div>
           </div>
 
@@ -168,7 +177,12 @@ export function StampCard({
             <div className="font-mono text-lg font-bold leading-none">
               {filledCount}/{totalSlots}
             </div>
-            <div className="mt-1 text-[11px] uppercase tracking-wider opacity-70">stamps</div>
+            <div
+              className="mt-1 text-[11px] uppercase tracking-wider"
+              style={{ color: showFullCompletedCard ? design.accentColor : design.mutedTextColor }}
+            >
+              {showFullCompletedCard ? "complete" : "stamps"}
+            </div>
           </div>
         </div>
 
@@ -177,42 +191,96 @@ export function StampCard({
           {Array.from({ length: totalSlots }).map((_, idx) => {
             const isFilled = idx < filledCount;
             const isNewest = animateNewestStamp && idx === filledCount - 1;
+            const isNextPending = isReadyToClaim && idx === filledCount;
             return (
               <div
                 key={idx}
-                className={`flex aspect-square items-center justify-center rounded-xl border ${
+                className={`flex aspect-square items-center justify-center rounded-xl border-2 ${
                   isNewest ? "animate-stamp-pop" : ""
-                }`}
+                } ${isNextPending ? "border-dashed" : ""}`}
                 style={{
-                  backgroundColor: isFilled ? accentColor : "transparent",
-                  borderColor: isFilled ? accentColor : `${textColor}33`,
+                  backgroundColor: isFilled ? design.accentColor : "transparent",
+                  borderColor: isFilled
+                    ? design.accentColor
+                    : isNextPending
+                      ? design.accentColor
+                      : design.slotBorderColor,
                 }}
               >
                 {isFilled ? (
-                  <StampIcon icon={stampIcon} color="#FFFFFF" />
+                  <StampIcon icon={design.stampIcon} color={design.accentTextColor} />
+                ) : isNextPending ? (
+                  <span
+                    className="font-mono text-xs font-bold"
+                    style={{ color: design.accentColor }}
+                  >
+                    +1
+                  </span>
                 ) : (
-                  <span className="font-mono text-xs opacity-45">{idx + 1}</span>
+                  <span
+                    className="font-mono text-xs"
+                    style={{ color: design.mutedTextColor }}
+                  >
+                    {idx + 1}
+                  </span>
                 )}
               </div>
             );
           })}
         </div>
 
-        <div className="mt-5 flex items-center justify-between border-t border-white/15 pt-3.5 text-xs">
-          <span className="opacity-80">
+        <div
+          className="mt-5 flex items-center justify-between border-t pt-3.5 text-xs"
+          style={{ borderColor: design.dividerColor }}
+        >
+          <span style={{ color: card.rewards_available > 0 ? design.textColor : design.mutedTextColor }}>
             {card.rewards_available > 0
               ? `${card.rewards_available} free reward${card.rewards_available > 1 ? "s" : ""} ready`
               : `${remaining} more stamp${remaining === 1 ? "" : "s"} for ${shop.reward_title}`}
           </span>
-          <span className="font-mono opacity-65">Total: {card.total_stamps_earned}</span>
+          <span className="font-mono" style={{ color: design.mutedTextColor }}>
+            Total: {card.total_stamps_earned}
+          </span>
         </div>
 
-        {card.rewards_available > 0 && (
+        {isReadyToClaim && onClaimStamp && (
+          <div className="mt-4 space-y-2">
+            {claimError && (
+              <div className="rounded-lg border border-[#EF4444] bg-[#FEF2F2] px-3 py-2 text-xs font-medium text-[#B91C1C]">
+                {claimError}
+              </div>
+            )}
+            <button
+              type="button"
+              disabled={claimingStamp}
+              onClick={onClaimStamp}
+              className="w-full rounded-xl px-4 py-3.5 text-sm font-bold transition-opacity active:opacity-80 disabled:opacity-60"
+              style={{
+                backgroundColor: design.accentColor,
+                color: design.accentTextColor,
+              }}
+            >
+              {claimingStamp
+                ? "Claiming Stamp..."
+                : willCompleteCard
+                  ? `Claim Final Stamp & Unlock ${shop.reward_title}`
+                  : "Claim Stamp (+1)"}
+            </button>
+            <p className="text-center text-[11px]" style={{ color: design.mutedTextColor }}>
+              Your updated stamped card image will be sent directly to Telegram.
+            </p>
+          </div>
+        )}
+
+        {!isReadyToClaim && card.rewards_available > 0 && (
           <button
             type="button"
             onClick={onRequestRedeem}
             className="mt-4 w-full rounded-xl px-4 py-3 text-sm font-semibold transition-opacity active:opacity-80"
-            style={{ backgroundColor: accentColor, color: "#FFFFFF" }}
+            style={{
+              backgroundColor: design.accentColor,
+              color: design.accentTextColor,
+            }}
           >
             Claim {shop.reward_title} ({card.rewards_available})
           </button>

@@ -21,13 +21,10 @@ flowchart TD
 ### 2.1 NFC Tap Claim Flow
 1. Customer taps NTAG 424 DNA card → OS opens `https://t.me/<BOT_USERNAME>?startapp=<32-hex-picc>_<16-hex-cmac>` directly in Telegram (zero browser hop).
 2. `apps/miniapp` checks `sessionStorage` to see if this exact `start_param` was already processed in the current WebView session (preventing pull-to-refresh or iOS tab-restore duplicates). If already processed, it loads `GET /api/v1/wallet` with the stored 2h JWT.
-3. Otherwise, frontend calls `POST /api/v1/tap` with raw `Telegram.WebApp.initData`.
-4. `apps/api` verifies `initData` HMAC-SHA256 (`auth_date <= 300s`) and extracts `start_param` from the **verified** payload (see `docs/CRYPTO_SPEC.md`).
-5. Backend decrypts `picc` with versioned Key 1, validates `0xC7`, extracts `uid_hex` and `ctr`, then opens one atomic DB transaction:
-   - Locks `nfc_cards FOR UPDATE`, decrypts per-card Key 2 (AES-256-GCM, `aad=uid_hex`), verifies `SDMMAC` in constant time.
-   - Handles `UNASSIGNED` (returns `CARD_UNASSIGNED` + `can_bind` for admins), `REVOKED` (`400 CARD_REVOKED`), and `ctr <= last_counter` (`ALREADY_CLAIMED` if `last_claimed_by == caller`, else `EXPIRED_TAP` returning caller's own card).
-   - Locks `loyalty_balances FOR UPDATE`, checks burst/cooldown (burning `last_counter = ctr` even on `BURST_LIMIT_REACHED` / `COOLDOWN_ACTIVE`), increments stamp + atomic rollover, inserts `stamp_events`, commits.
-6. Response returns fresh 2h `session_token` JWT + shop/card state; a FastAPI background task sends an optional Telegram Bot receipt after commit (swallowing `403`).
+3. Otherwise, frontend calls `POST /api/v1/tap/preview` with raw `Telegram.WebApp.initData`. Backend verifies `initData`, decrypts `picc`, validates `SDMMAC`, handles `UNASSIGNED`/`REVOKED`/`ALREADY_CLAIMED`/`EXPIRED_TAP`, burns `last_counter` immediately if cooldown/burst is active (Invariant 4), and for fresh eligible taps returns `status = "READY_TO_CLAIM"` without claiming yet.
+4. Customer taps the **"Claim Stamp"** button in the Mini App. If `bot_write_access` is not yet granted, the Mini App prompts `Telegram.WebApp.requestWriteAccess()`, then posts `rawInitData` to `POST /api/v1/tap`.
+5. `apps/api` runs the atomic DB transaction (`nfc_cards FOR UPDATE` → `loyalty_balances FOR UPDATE`), burns `last_counter = ctr`, increments stamp + atomic rollover, inserts `stamp_events`, and commits.
+6. Response returns fresh 2h `session_token` JWT + updated shop/card state; a FastAPI background task renders the shop's ready-made flat stamp card as a 2x retina PNG (`Pillow`) and dispatches it via Telegram Bot `sendPhoto` asynchronously after commit (best-effort, swallowing `403`). The Mini App plays a brief (~700ms) confirmation animation and calls `Telegram.WebApp.close()` so the customer lands immediately on the new stamped card image in the Telegram bot chat.
 
 ### 2.2 Barista Backup TOTP QR Claim Flow
 1. Shared counter tablet opens `/barista?kiosk=<token>` (no Telegram login required).

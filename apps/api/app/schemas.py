@@ -7,24 +7,20 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.card_designs import (
+    DEFAULT_DESIGN_ID,
+    CardDesignId,
+    design_to_theme_json,
+)
+
 SLUG_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-HEX_COLOR_PATTERN = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
 class ThemeSchema(BaseModel):
-    bg_color: str = "#FAFAFA"
-    card_color: str = "#111111"
-    accent_color: str = "#E05A2B"
-    text_color: str = "#FFFFFF"
-    logo_url: str | None = None
-    stamp_icon: str = "coffee"
+    design_id: CardDesignId = DEFAULT_DESIGN_ID
 
-    @field_validator("bg_color", "card_color", "accent_color", "text_color")
-    @classmethod
-    def _validate_hex_color(cls, v: str) -> str:
-        if not HEX_COLOR_PATTERN.match(v):
-            raise ValueError("Colors must be 6-digit hex codes like #111111")
-        return v
+    def to_theme_dict(self) -> dict[str, Any]:
+        return design_to_theme_json(self.design_id)
 
 
 class QuestConfigSchema(BaseModel):
@@ -132,6 +128,7 @@ class TapRequest(BaseModel):
 
 class TapResponse(BaseModel):
     status: Literal[
+        "READY_TO_CLAIM",
         "STAMPED",
         "REWARD_EARNED",
         "ALREADY_CLAIMED",
@@ -146,6 +143,7 @@ class TapResponse(BaseModel):
     card: CardBalanceOut | None = None
     active_redemption: ActiveRedemptionOut | None = None
     bind_context: BindContextOut | None = None
+    bot_write_access: bool | None = None
 
 
 class WalletCardItemOut(BaseModel):

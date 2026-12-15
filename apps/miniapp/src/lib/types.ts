@@ -1,4 +1,7 @@
+import type { CardDesignId } from "./cardDesigns";
+
 export interface ShopTheme {
+  design_id?: CardDesignId;
   bg_color?: string;
   card_color?: string;
   accent_color?: string;
@@ -66,6 +69,7 @@ export interface BindContext {
 }
 
 export type TapStatus =
+  | "READY_TO_CLAIM"
   | "STAMPED"
   | "REWARD_EARNED"
   | "ALREADY_CLAIMED"
@@ -82,6 +86,7 @@ export interface TapResponse {
   card: CardBalance | null;
   active_redemption: ActiveRedemption | null;
   bind_context: BindContext | null;
+  bot_write_access?: boolean | null;
 }
 
 export interface UserProfile {

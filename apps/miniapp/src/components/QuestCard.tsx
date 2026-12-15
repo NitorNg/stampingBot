@@ -7,7 +7,9 @@ interface QuestCardProps {
   shopSlug: string;
   quest: QuestItem;
   accentColor: string;
+  accentTextColor?: string;
   currentVisits: number;
+  onBeforeClaim?: () => Promise<void>;
   onQuestUpdated: (questId: string, patch: Partial<QuestItem>) => void;
   onQuestClaimed: (status: "STAMPED" | "REWARD_EARNED", card: CardBalance) => void;
 }
@@ -22,7 +24,9 @@ export function QuestCard({
   shopSlug,
   quest,
   accentColor,
+  accentTextColor = "#FFFFFF",
   currentVisits,
+  onBeforeClaim,
   onQuestUpdated,
   onQuestClaimed,
 }: QuestCardProps) {
@@ -71,6 +75,9 @@ export function QuestCard({
     setBusy(true);
     setErrorMsg(null);
     try {
+      if (onBeforeClaim) {
+        await onBeforeClaim();
+      }
       const res = await claimShopQuest(shopSlug, quest.id);
       hapticSuccess();
       onQuestUpdated(quest.id, { status: "COMPLETED" });
@@ -99,8 +106,8 @@ export function QuestCard({
           <div className="flex items-center gap-2">
             <h3 className="text-sm font-semibold text-[#111111]">{quest.title}</h3>
             <span
-              className="rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white"
-              style={{ backgroundColor: accentColor }}
+              className="rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold"
+              style={{ backgroundColor: accentColor, color: accentTextColor }}
             >
               +{quest.reward_stamps}
             </span>
@@ -149,8 +156,8 @@ export function QuestCard({
             type="button"
             disabled={busy || remaining > 0}
             onClick={handleClaim}
-            className="flex-1 rounded-lg px-3 py-2.5 text-xs font-semibold text-white disabled:opacity-50"
-            style={{ backgroundColor: accentColor }}
+            className="flex-1 rounded-lg px-3 py-2.5 text-xs font-semibold disabled:opacity-50"
+            style={{ backgroundColor: accentColor, color: accentTextColor }}
           >
             {busy
               ? "Claiming..."

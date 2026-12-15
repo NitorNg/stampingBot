@@ -110,7 +110,7 @@ async def patch_merchant_shop(
     if body.name is not None:
         shop.name = body.name
     if body.theme_json is not None:
-        shop.theme_json = body.theme_json.model_dump()
+        shop.theme_json = body.theme_json.to_theme_dict()
     if body.quests_json is not None:
         shop.quests_json = [q.model_dump() for q in body.quests_json]
     if body.stamps_required is not None:

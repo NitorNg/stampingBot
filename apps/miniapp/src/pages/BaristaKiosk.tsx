@@ -1,6 +1,7 @@
 import QRCode from "qrcode";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClientError, fetchBaristaKioskState } from "../lib/api";
+import { resolveCardDesign } from "../lib/cardDesigns";
 import type { KioskQrStep, KioskStateResponse } from "../lib/types";
 
 const POLL_INTERVAL_MS = 15_000;
@@ -101,7 +102,7 @@ export function BaristaKiosk() {
     );
   }
 
-  const accentColor = state.shop.theme_json.accent_color || "#E05A2B";
+  const accentColor = resolveCardDesign(state.shop.theme_json).accentColor;
 
   return (
     <main className="min-h-screen bg-[#FAFAFA] p-5 text-[#111111]">

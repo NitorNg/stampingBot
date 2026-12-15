@@ -16,6 +16,12 @@ import {
   revokeShopCard,
   unassignShopCard,
 } from "../lib/api";
+import {
+  CARD_DESIGN_LIST,
+  DEFAULT_DESIGN_ID,
+  resolveCardDesign,
+  type CardDesignId,
+} from "../lib/cardDesigns";
 import { getRawInitData, initTelegramWebApp } from "../lib/telegram";
 import type {
   AnalyticsResponse,
@@ -24,7 +30,6 @@ import type {
   NfcCardRecord,
   QuestConfig,
   ShopDetail,
-  ShopTheme,
 } from "../lib/types";
 
 interface MerchantAdminProps {
@@ -65,14 +70,7 @@ export function MerchantAdmin({ onNavigate }: MerchantAdminProps) {
   const [editBurstMax, setEditBurstMax] = useState(4);
   const [editBurstWindow, setEditBurstWindow] = useState(60);
   const [editCooldown, setEditCooldown] = useState(7200);
-  const [editTheme, setEditTheme] = useState<ShopTheme>({
-    bg_color: "#FAFAFA",
-    card_color: "#111111",
-    accent_color: "#E05A2B",
-    text_color: "#FFFFFF",
-    logo_url: "",
-    stamp_icon: "coffee",
-  });
+  const [editDesignId, setEditDesignId] = useState<CardDesignId>(DEFAULT_DESIGN_ID);
   const [editQuest, setEditQuest] = useState<QuestConfig>(DEFAULT_QUEST);
 
   // Action states
@@ -93,14 +91,7 @@ export function MerchantAdmin({ onNavigate }: MerchantAdminProps) {
     setEditBurstMax(shop.burst_max_stamps);
     setEditBurstWindow(shop.burst_window_seconds);
     setEditCooldown(shop.cooldown_seconds);
-    setEditTheme({
-      bg_color: shop.theme_json.bg_color || "#FAFAFA",
-      card_color: shop.theme_json.card_color || "#111111",
-      accent_color: shop.theme_json.accent_color || "#E05A2B",
-      text_color: shop.theme_json.text_color || "#FFFFFF",
-      logo_url: shop.theme_json.logo_url || "",
-      stamp_icon: shop.theme_json.stamp_icon || "coffee",
-    });
+    setEditDesignId(resolveCardDesign(shop.theme_json).id);
     const existingQuest = shop.quests_json.find((q) => q.id === "google_maps_review");
     setEditQuest(existingQuest ? { ...existingQuest } : { ...DEFAULT_QUEST });
   }, []);
@@ -142,7 +133,7 @@ export function MerchantAdmin({ onNavigate }: MerchantAdminProps) {
             }
           } else if (!getStoredSessionToken()) {
             setAuthError(
-              "Not authenticated. Send /admin to your Telegram bot for a 1-click desktop login link, or open Merchant Admin from inside Telegram.",
+              "Not authenticated. Send /merchant to your Telegram bot for a 1-click desktop login link, or open Merchant Admin from inside Telegram.",
             );
             setLoading(false);
             return;
@@ -202,8 +193,7 @@ export function MerchantAdmin({ onNavigate }: MerchantAdminProps) {
         burst_window_seconds: editBurstWindow,
         cooldown_seconds: editCooldown,
         theme_json: {
-          ...editTheme,
-          logo_url: editTheme.logo_url?.trim() || null,
+          design_id: editDesignId,
         },
       });
       setShops((prev) => prev.map((s) => (s.id === res.shop.id ? res.shop : s)));
@@ -502,7 +492,7 @@ export function MerchantAdmin({ onNavigate }: MerchantAdminProps) {
                         className="mt-1 w-full rounded-lg border border-[#D4D4D8] px-3 py-2 text-sm font-normal"
                       />
                     </label>
-                    <label className="text-xs font-semibold">
+                    <label className="text-xs font-semibold sm:col-span-2">
                       Stamps Required
                       <input
                         type="number"
@@ -513,64 +503,50 @@ export function MerchantAdmin({ onNavigate }: MerchantAdminProps) {
                         className="mt-1 w-full rounded-lg border border-[#D4D4D8] px-3 py-2 font-mono text-sm font-normal"
                       />
                     </label>
-                    <label className="text-xs font-semibold">
-                      Stamp Icon
-                      <select
-                        value={editTheme.stamp_icon || "coffee"}
-                        onChange={(e) => setEditTheme({ ...editTheme, stamp_icon: e.target.value })}
-                        className="mt-1 w-full rounded-lg border border-[#D4D4D8] bg-white px-3 py-2 text-sm font-normal"
-                      >
-                        <option value="coffee">Coffee Cup</option>
-                        <option value="star">Star</option>
-                        <option value="heart">Heart</option>
-                        <option value="leaf">Tea Leaf</option>
-                      </select>
-                    </label>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    {(
-                      [
-                        ["bg_color", "Page BG"],
-                        ["card_color", "Card BG"],
-                        ["accent_color", "Accent"],
-                        ["text_color", "Card Text"],
-                      ] as const
-                    ).map(([field, label]) => (
-                      <label key={field} className="text-xs font-semibold">
-                        {label}
-                        <div className="mt-1 flex items-center gap-1.5 rounded-lg border border-[#D4D4D8] p-1">
-                          <input
-                            type="color"
-                            value={editTheme[field] || "#111111"}
-                            onChange={(e) =>
-                              setEditTheme({ ...editTheme, [field]: e.target.value.toUpperCase() })
-                            }
-                            className="h-7 w-7 cursor-pointer border-0 bg-transparent p-0"
-                          />
-                          <input
-                            type="text"
-                            value={editTheme[field] || ""}
-                            onChange={(e) =>
-                              setEditTheme({ ...editTheme, [field]: e.target.value })
-                            }
-                            className="w-full font-mono text-[11px] focus:outline-none"
-                          />
-                        </div>
-                      </label>
-                    ))}
+                  {/* Ready-Made Flat Card Design Picker */}
+                  <div className="space-y-2 border-t border-[#E4E4E7] pt-3">
+                    <div className="text-xs font-semibold text-[#111111]">Card Design Preset</div>
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                      {CARD_DESIGN_LIST.map((preset) => {
+                        const selected = editDesignId === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => setEditDesignId(preset.id)}
+                            className="flex flex-col items-start rounded-xl border-2 p-2.5 text-left transition-colors"
+                            style={{
+                              borderColor: selected ? "#111111" : "#E4E4E7",
+                              backgroundColor: selected ? "#FAFAFA" : "#FFFFFF",
+                            }}
+                          >
+                            <div
+                              className="flex h-10 w-full items-center justify-between rounded-lg border px-2.5"
+                              style={{
+                                backgroundColor: preset.cardColor,
+                                borderColor: preset.cardBorderColor,
+                                color: preset.textColor,
+                              }}
+                            >
+                              <span
+                                className="h-4 w-4 rounded-sm"
+                                style={{ backgroundColor: preset.accentColor }}
+                              />
+                              <span className="font-mono text-[10px] font-bold">4/10</span>
+                            </div>
+                            <div className="mt-2 text-xs font-semibold text-[#111111]">
+                              {preset.name}
+                            </div>
+                            <div className="text-[10px] leading-tight text-[#71717A]">
+                              {preset.tagline}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-
-                  <label className="block text-xs font-semibold">
-                    Logo URL (optional)
-                    <input
-                      type="url"
-                      placeholder="https://..."
-                      value={editTheme.logo_url || ""}
-                      onChange={(e) => setEditTheme({ ...editTheme, logo_url: e.target.value })}
-                      className="mt-1 w-full rounded-lg border border-[#D4D4D8] px-3 py-2 text-sm font-normal"
-                    />
-                  </label>
 
                   <div className="grid grid-cols-3 gap-3 border-t border-[#E4E4E7] pt-3">
                     <label className="text-xs font-semibold">
@@ -621,7 +597,7 @@ export function MerchantAdmin({ onNavigate }: MerchantAdminProps) {
                 {/* Live StampCard Preview */}
                 <div
                   className="rounded-2xl border border-[#E4E4E7] p-5"
-                  style={{ backgroundColor: editTheme.bg_color || "#FAFAFA" }}
+                  style={{ backgroundColor: resolveCardDesign({ design_id: editDesignId }).bgColor }}
                 >
                   <div className="mb-3 text-xs font-semibold uppercase tracking-wider text-[#71717A]">
                     Live Customer Mini App Preview
@@ -633,7 +609,7 @@ export function MerchantAdmin({ onNavigate }: MerchantAdminProps) {
                       name: editName || selectedShop.name,
                       reward_title: editRewardTitle || selectedShop.reward_title,
                       stamps_required: Math.max(1, editStampsRequired),
-                      theme_json: editTheme,
+                      theme_json: { design_id: editDesignId },
                     }}
                     card={{
                       stamps: Math.min(3, Math.max(1, editStampsRequired)),

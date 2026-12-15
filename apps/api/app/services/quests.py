@@ -141,7 +141,7 @@ async def claim_quest(
     quest_id: str,
     telegram_id: int,
     now: datetime | None = None,
-) -> tuple[str, LoyaltyBalance]:
+) -> tuple[str, LoyaltyBalance, Shop, int]:
     """Claim a quest stamp bypassing NFC shop cooldown while sharing atomic rollover."""
     ts_now = now or datetime.now(UTC)
     shop = (await session.execute(select(Shop).where(Shop.slug == shop_slug))).scalar_one_or_none()
@@ -215,4 +215,4 @@ async def claim_quest(
             outcome=outcome,
         )
     )
-    return outcome, balance
+    return outcome, balance, shop, reward_stamps

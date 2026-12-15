@@ -37,7 +37,10 @@ from app.schemas import (
 )
 from app.services.bot import send_stamp_receipt_background
 from app.services.ledger import (
+    TapResult,
     get_active_redemption,
+    preview_nfc_tap,
+    preview_totp_tap,
     process_nfc_tap,
     process_totp_tap,
     redeem_reward,
@@ -62,6 +65,98 @@ async def auth_telegram(
     user = await upsert_user(session, verified.user, settings.platform_admin_ids)
     await session.commit()
     return await build_auth_response(session, user, settings)
+
+
+def _build_tap_response(
+    result: TapResult,
+    session_token: str,
+    *,
+    bot_write_access: bool,
+) -> TapResponse:
+    bind_context: BindContextOut | None = None
+    if result.status == "CARD_UNASSIGNED":
+        bind_context = BindContextOut(
+            can_bind=result.can_bind,
+            uid_hex=result.uid_hex if result.can_bind else None,
+            shops=[
+                BindableShopOut(id=s.id, name=s.name, slug=s.slug)
+                for s in (result.bindable_shops or [])
+            ],
+        )
+
+    return TapResponse(
+        status=result.status,  # type: ignore[arg-type]
+        session_token=session_token,
+        retry_after_seconds=result.retry_after_seconds,
+        shop=serialize_shop_summary(result.shop) if result.shop is not None else None,
+        card=serialize_balance(result.balance) if result.balance is not None else None,
+        active_redemption=(
+            serialize_redemption(result.active_redemption, result.shop.name)
+            if result.shop is not None
+            else None
+        ),
+        bind_context=bind_context,
+        bot_write_access=bot_write_access,
+    )
+
+
+@router.post("/tap/preview", response_model=TapResponse)
+async def post_tap_preview(
+    body: TapRequest,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> TapResponse:
+    verified = verify_telegram_init_data(
+        body.init_data,
+        settings.telegram_bot_token,
+        max_age_seconds=settings.init_data_max_age_seconds,
+    )
+    start_param = (verified.start_param or "").strip()
+    if not start_param:
+        raise ApiError(400, "INVALID_START_PARAM", "Missing start_param in verified initData")
+
+    if start_param.startswith("qr_"):
+        remainder = start_param[3:]
+        parts = remainder.rsplit("_", 1)
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            raise ApiError(400, "INVALID_START_PARAM", "Malformed QR start_param")
+        shop_slug, totp_code = parts[0], parts[1]
+        result = await preview_totp_tap(
+            session,
+            shop_slug=shop_slug,
+            totp_code=totp_code,
+            tg_user=verified.user,
+            kek_keys=settings.kek_keys,
+            platform_admin_ids=settings.platform_admin_ids,
+        )
+    else:
+        if "_" not in start_param:
+            raise ApiError(400, "INVALID_START_PARAM", "Unrecognized start_param format")
+        result = await preview_nfc_tap(
+            session,
+            start_param=start_param,
+            tg_user=verified.user,
+            meta_keys=settings.sdm_meta_keys,
+            kek_keys=settings.kek_keys,
+            platform_admin_ids=settings.platform_admin_ids,
+        )
+
+    db_user = (
+        await session.execute(select(User).where(User.telegram_id == verified.user.telegram_id))
+    ).scalar_one()
+    await session.commit()
+
+    session_token = mint_session_jwt(
+        db_user.telegram_id,
+        settings.jwt_secret,
+        ttl_seconds=settings.jwt_ttl_seconds,
+    )
+
+    return _build_tap_response(
+        result,
+        session_token,
+        bot_write_access=db_user.bot_write_access,
+    )
 
 
 @router.post("/tap", response_model=TapResponse)
@@ -117,10 +212,9 @@ async def post_tap(
         ttl_seconds=settings.jwt_ttl_seconds,
     )
 
-    # Dispatch optional Telegram Bot receipt asynchronously AFTER DB commit
+    # Dispatch best-effort Telegram Bot stamped card image asynchronously AFTER DB commit
     if (
         result.status in ("STAMPED", "REWARD_EARNED")
-        and db_user.bot_write_access
         and result.shop is not None
         and result.balance is not None
     ):
@@ -134,31 +228,16 @@ async def post_tap(
             stamps_required=result.shop.stamps_required,
             rewards_available=result.balance.rewards_available,
             reward_title=result.shop.reward_title,
+            theme_json=result.shop.theme_json,
+            total_stamps_earned=result.balance.total_stamps_earned,
+            stamps_delta=1,
+            app_base_url=settings.app_base_url,
         )
 
-    bind_context: BindContextOut | None = None
-    if result.status == "CARD_UNASSIGNED":
-        bind_context = BindContextOut(
-            can_bind=result.can_bind,
-            uid_hex=result.uid_hex if result.can_bind else None,
-            shops=[
-                BindableShopOut(id=s.id, name=s.name, slug=s.slug)
-                for s in (result.bindable_shops or [])
-            ],
-        )
-
-    return TapResponse(
-        status=result.status,  # type: ignore[arg-type]
-        session_token=session_token,
-        retry_after_seconds=result.retry_after_seconds,
-        shop=serialize_shop_summary(result.shop) if result.shop is not None else None,
-        card=serialize_balance(result.balance) if result.balance is not None else None,
-        active_redemption=(
-            serialize_redemption(result.active_redemption, result.shop.name)
-            if result.shop is not None
-            else None
-        ),
-        bind_context=bind_context,
+    return _build_tap_response(
+        result,
+        session_token,
+        bot_write_access=db_user.bot_write_access,
     )
 
 
@@ -260,16 +339,35 @@ async def post_quest_start(
 async def post_quest_claim(
     slug: str,
     quest_id: str,
+    background_tasks: BackgroundTasks,
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> QuestClaimResponse:
-    outcome, balance = await claim_quest(
+    outcome, balance, shop, reward_stamps = await claim_quest(
         session,
         shop_slug=slug,
         quest_id=quest_id,
         telegram_id=user.telegram_id,
     )
     await session.commit()
+
+    background_tasks.add_task(
+        send_stamp_receipt_background,
+        bot_token=settings.telegram_bot_token,
+        telegram_id=user.telegram_id,
+        shop_name=shop.name,
+        status=outcome,
+        stamps=balance.stamps,
+        stamps_required=shop.stamps_required,
+        rewards_available=balance.rewards_available,
+        reward_title=shop.reward_title,
+        theme_json=shop.theme_json,
+        total_stamps_earned=balance.total_stamps_earned,
+        stamps_delta=reward_stamps,
+        app_base_url=settings.app_base_url,
+    )
+
     return QuestClaimResponse(
         status=outcome,  # type: ignore[arg-type]
         card=serialize_balance(balance),

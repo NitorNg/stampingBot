@@ -150,6 +150,29 @@ async def get_active_redemption(
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
+def _inspect_burst_and_cooldown(
+    balance: LoyaltyBalance,
+    shop: Shop,
+    now: datetime,
+) -> tuple[str | None, int | None]:
+    """Read-only burst window + shop cooldown check (does not mutate balance)."""
+    if balance.burst_started_at is None:
+        return None, None
+
+    elapsed = (now - balance.burst_started_at).total_seconds()
+    if elapsed >= shop.cooldown_seconds:
+        return None, None
+
+    if elapsed <= shop.burst_window_seconds:
+        if balance.burst_count < shop.burst_max_stamps:
+            return None, None
+        retry_after = max(1, math.ceil(shop.cooldown_seconds - elapsed))
+        return "BURST_LIMIT_REACHED", retry_after
+
+    retry_after = max(1, math.ceil(shop.cooldown_seconds - elapsed))
+    return "COOLDOWN_ACTIVE", retry_after
+
+
 def _evaluate_burst_and_cooldown(
     balance: LoyaltyBalance,
     shop: Shop,
@@ -217,6 +240,56 @@ async def process_nfc_tap(
     now: datetime | None = None,
 ) -> TapResult:
     """Atomically verify NTAG 424 DNA SDM tap and update ledger inside current transaction."""
+    return await _handle_nfc_tap(
+        session,
+        start_param=start_param,
+        tg_user=tg_user,
+        meta_keys=meta_keys,
+        kek_keys=kek_keys,
+        platform_admin_ids=platform_admin_ids,
+        now=now,
+        commit_stamp=True,
+    )
+
+
+async def preview_nfc_tap(
+    session: AsyncSession,
+    *,
+    start_param: str,
+    tg_user: VerifiedTelegramUser,
+    meta_keys: dict[str, bytes],
+    kek_keys: dict[int, bytes],
+    platform_admin_ids: set[int] | None = None,
+    now: datetime | None = None,
+) -> TapResult:
+    """Verify NTAG 424 DNA SDM tap and return READY_TO_CLAIM without claiming.
+
+    Invariant 4: if cooldown/burst limit is active, last_counter is still burned
+    immediately so cooldown tap URLs cannot be stockpiled and claimed later.
+    """
+    return await _handle_nfc_tap(
+        session,
+        start_param=start_param,
+        tg_user=tg_user,
+        meta_keys=meta_keys,
+        kek_keys=kek_keys,
+        platform_admin_ids=platform_admin_ids,
+        now=now,
+        commit_stamp=False,
+    )
+
+
+async def _handle_nfc_tap(
+    session: AsyncSession,
+    *,
+    start_param: str,
+    tg_user: VerifiedTelegramUser,
+    meta_keys: dict[str, bytes],
+    kek_keys: dict[int, bytes],
+    platform_admin_ids: set[int] | None = None,
+    now: datetime | None = None,
+    commit_stamp: bool = True,
+) -> TapResult:
     ts_now = _utcnow(now)
     try:
         enc_picc, provided_cmac = parse_nfc_start_param(start_param)
@@ -330,6 +403,43 @@ async def process_nfc_tap(
             uid_hex=matched_card.uid_hex,
         )
 
+    if not commit_stamp:
+        rejection_code, retry_after = _inspect_burst_and_cooldown(balance, shop, ts_now)
+        if rejection_code is not None:
+            # Invariant 4: burn counter immediately on cooldown/burst rejection
+            matched_card.last_counter = matched_picc.counter
+            matched_card.last_claimed_by = db_user.telegram_id
+            matched_card.last_claimed_at = ts_now
+            matched_card.updated_at = ts_now
+            session.add(
+                StampEvent(
+                    shop_id=shop.id,
+                    telegram_id=db_user.telegram_id,
+                    source="nfc",
+                    uid_hex=matched_card.uid_hex,
+                    nfc_counter=matched_picc.counter,
+                    stamps_delta=0,
+                    triggered_reward=False,
+                    outcome=rejection_code,
+                )
+            )
+            return TapResult(
+                status=rejection_code,
+                shop=shop,
+                balance=balance,
+                active_redemption=active_redemption,
+                retry_after_seconds=retry_after,
+                uid_hex=matched_card.uid_hex,
+            )
+
+        return TapResult(
+            status="READY_TO_CLAIM",
+            shop=shop,
+            balance=balance,
+            active_redemption=active_redemption,
+            uid_hex=matched_card.uid_hex,
+        )
+
     # Valid new counter -> ALWAYS burn last_counter (even on cooldown/burst rejection)
     matched_card.last_counter = matched_picc.counter
     matched_card.last_claimed_by = db_user.telegram_id
@@ -394,6 +504,52 @@ async def process_totp_tap(
     now: datetime | None = None,
 ) -> TapResult:
     """Atomically verify Barista backup TOTP QR tap and update ledger."""
+    return await _handle_totp_tap(
+        session,
+        shop_slug=shop_slug,
+        totp_code=totp_code,
+        tg_user=tg_user,
+        kek_keys=kek_keys,
+        platform_admin_ids=platform_admin_ids,
+        now=now,
+        commit_stamp=True,
+    )
+
+
+async def preview_totp_tap(
+    session: AsyncSession,
+    *,
+    shop_slug: str,
+    totp_code: str,
+    tg_user: VerifiedTelegramUser,
+    kek_keys: dict[int, bytes],
+    platform_admin_ids: set[int] | None = None,
+    now: datetime | None = None,
+) -> TapResult:
+    """Verify Barista backup TOTP QR tap and return READY_TO_CLAIM without claiming."""
+    return await _handle_totp_tap(
+        session,
+        shop_slug=shop_slug,
+        totp_code=totp_code,
+        tg_user=tg_user,
+        kek_keys=kek_keys,
+        platform_admin_ids=platform_admin_ids,
+        now=now,
+        commit_stamp=False,
+    )
+
+
+async def _handle_totp_tap(
+    session: AsyncSession,
+    *,
+    shop_slug: str,
+    totp_code: str,
+    tg_user: VerifiedTelegramUser,
+    kek_keys: dict[int, bytes],
+    platform_admin_ids: set[int] | None = None,
+    now: datetime | None = None,
+    commit_stamp: bool = True,
+) -> TapResult:
     ts_now = _utcnow(now)
     db_user = await upsert_user(session, tg_user, platform_admin_ids)
 
@@ -423,6 +579,41 @@ async def process_totp_tap(
     # Lock loyalty_balances FOR UPDATE before checking totp_claims (canonical order)
     balance = await ensure_and_lock_balance(session, shop.id, db_user.telegram_id)
     active_redemption = await get_active_redemption(session, shop.id, db_user.telegram_id, ts_now)
+
+    if not commit_stamp:
+        existing_claim = (
+            await session.execute(
+                select(TotpClaim.id).where(
+                    TotpClaim.shop_id == shop.id,
+                    TotpClaim.telegram_id == db_user.telegram_id,
+                    TotpClaim.totp_time_step == matched_step,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_claim is not None:
+            return TapResult(
+                status="ALREADY_CLAIMED",
+                shop=shop,
+                balance=balance,
+                active_redemption=active_redemption,
+            )
+
+        rejection_code, retry_after = _inspect_burst_and_cooldown(balance, shop, ts_now)
+        if rejection_code is not None:
+            return TapResult(
+                status=rejection_code,
+                shop=shop,
+                balance=balance,
+                active_redemption=active_redemption,
+                retry_after_seconds=retry_after,
+            )
+
+        return TapResult(
+            status="READY_TO_CLAIM",
+            shop=shop,
+            balance=balance,
+            active_redemption=active_redemption,
+        )
 
     claim_stmt = (
         pg_insert(TotpClaim)

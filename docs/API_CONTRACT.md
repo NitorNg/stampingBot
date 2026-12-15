@@ -8,7 +8,7 @@ Base prefix: `/api/v1` (except `GET /health`). All timestamps are ISO-8601 UTC.
 
 | Role | Header / Body Auth |
 |---|---|
-| Customer (`/tap`, `/auth/telegram`) | Raw `initData` string in JSON body (`auth_date <= 300s`). Returns 2h `session_token` JWT. |
+| Customer (`/tap/preview`, `/tap`, `/auth/telegram`) | Raw `initData` string in JSON body (`auth_date <= 300s`). Returns 2h `session_token` JWT. |
 | Customer (wallet, quests, redeem) | `Authorization: Bearer <session_token>` |
 | Barista Kiosk | `X-Kiosk-Token: <opaque_token>` |
 | Merchant Admin / Platform Admin | `Authorization: Bearer <session_token>` (from Mini App or `/admin` magic link exchange) |
@@ -29,11 +29,12 @@ Standard error response (`4xx` / `5xx`):
 
 ## 2. Machine-Readable Status & Error Code Catalog
 
-### Tap Outcome Codes (`200 OK` on `POST /api/v1/tap`)
+### Tap Outcome Codes (`200 OK` on `POST /api/v1/tap/preview` & `POST /api/v1/tap`)
 | Code | Meaning | Frontend Action |
 |---|---|---|
-| `STAMPED` | +1 stamp added | Play stamp animation + haptic success |
-| `REWARD_EARNED` | Stamp triggered rollover (`rewards_available += 1`) | Play reward celebration + show "Claim Free Drink" |
+| `READY_TO_CLAIM` | Valid fresh NFC/QR tap previewed (no stamp committed yet) | Render card + primary **"Claim Stamp (+1)"** button |
+| `STAMPED` | +1 stamp added (+ async Telegram Bot PNG sent) | Play stamp animation + haptic success + auto-close Mini App (~700ms) |
+| `REWARD_EARNED` | Stamp triggered rollover (`rewards_available += 1`, + async Telegram Bot PNG sent) | Play reward celebration + auto-close Mini App (~700ms) |
 | `ALREADY_CLAIMED` | Caller re-submitted their own already-claimed NFC counter or TOTP step | Render card cleanly without error banner |
 | `EXPIRED_TAP` | Another user's already-claimed NFC link was opened | Render caller's own card for that shop + neutral "Tap card again" hint |
 | `BURST_LIMIT_REACHED` | Caller hit `burst_max_stamps` in active burst window (counter burned) | Render card + show `retry_after_seconds` notice |
@@ -69,13 +70,15 @@ Standard error response (`4xx` / `5xx`):
 ## 3. Shared JSON Schemas (`theme_json` & `quests_json`)
 
 ```json
-// shops.theme_json (strictly flat — no gradients)
+// shops.theme_json (ready-made strictly flat preset — resolved server-side from design_id)
+// Supported design_id values: espresso_noir, matcha_house, oat_minimal, roastery_cobalt, berry_bakery, nordic_slate
 {
-  "bg_color": "#FAFAFA",
-  "card_color": "#111111",
+  "design_id": "espresso_noir",
+  "bg_color": "#F8F7F4",
+  "card_color": "#141414",
   "accent_color": "#E05A2B",
   "text_color": "#FFFFFF",
-  "logo_url": "https://cdn.example.com/logo.png",
+  "logo_url": null,
   "stamp_icon": "coffee"
 }
 ```
@@ -103,7 +106,7 @@ Standard error response (`4xx` / `5xx`):
 
 ### 4.1 Health & Telegram Webhook
 - `GET /health` → `200 OK` `{ "status": "ok" }`
-- `POST /api/v1/telegram/webhook` (Header `X-Telegram-Bot-Api-Secret-Token`) → Handles `/start` (sets `bot_write_access=true` + welcome message) and `/admin` (if `shop_admin` or `platform_admin`, creates 5-min `merchant_magic_links` row and replies with `${APP_BASE_URL}/admin?magic=<raw_token>`). Returns `200 OK`.
+- `POST /api/v1/telegram/webhook` (Header `X-Telegram-Bot-Api-Secret-Token`) → Handles `/start` (sets `bot_write_access=true` + welcome message), `/id`, `/merchant` (if `shop_admin` or `platform_admin`, creates 5-min `merchant_magic_links` row and replies with `${APP_BASE_URL}/admin?magic=<raw_token>`), and `/admin` (hidden from Telegram's `/` command menu; `platform_admin` only, replies with `${APP_BASE_URL}/platform?magic=<raw_token>`). Returns `200 OK`.
 
 ### 4.2 Customer Endpoints
 

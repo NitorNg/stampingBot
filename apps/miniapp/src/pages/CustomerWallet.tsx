@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CardBindSheet } from "../components/CardBindSheet";
 import { QuestCard } from "../components/QuestCard";
 import { RedemptionModal } from "../components/RedemptionModal";
@@ -10,10 +10,12 @@ import {
   fetchWallet,
   getStoredSessionToken,
   isStartParamProcessed,
+  previewTap,
   redeemShopReward,
   submitTap,
   updateWriteAccess,
 } from "../lib/api";
+import { resolveCardDesign } from "../lib/cardDesigns";
 import {
   closeMiniApp,
   getClientStartParam,
@@ -68,6 +70,21 @@ export function CustomerWallet({ onNavigate }: CustomerWalletProps) {
 
   const [botWriteAccess, setBotWriteAccess] = useState<boolean>(false);
   const [writeAccessBusy, setWriteAccessBusy] = useState<boolean>(false);
+  const [pendingClaim, setPendingClaim] = useState<{
+    initData: string;
+    startParam: string;
+  } | null>(null);
+  const [claimingStamp, setClaimingStamp] = useState<boolean>(false);
+  const [claimError, setClaimError] = useState<string | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadShopDetails = useCallback(async (slug: string, openCountdownIfActive: boolean) => {
     try {
@@ -103,45 +120,54 @@ export function CustomerWallet({ onNavigate }: CustomerWalletProps) {
       const startParam = getClientStartParam();
 
       try {
-        // Case 1: Fresh NFC or Barista QR tap launch
-        if (rawInitData && startParam && !isStartParamProcessed(startParam)) {
+        // Case 1: Fresh NFC or Barista QR tap launch -> preview before explicit Claim click
+        if (
+          rawInitData &&
+          startParam &&
+          startParam !== "wallet" &&
+          !isStartParamProcessed(startParam)
+        ) {
           try {
-            const tapRes = await submitTap(rawInitData, startParam);
+            const previewRes = await previewTap(rawInitData, startParam);
             if (cancelled) return;
 
-            setTapStatus(tapRes.status);
-            setRetryAfterSeconds(tapRes.retry_after_seconds);
+            setTapStatus(previewRes.status);
+            setRetryAfterSeconds(previewRes.retry_after_seconds);
+            if (typeof previewRes.bot_write_access === "boolean") {
+              setBotWriteAccess(previewRes.bot_write_access);
+            }
 
-            if (tapRes.status === "STAMPED" || tapRes.status === "REWARD_EARNED") {
-              hapticSuccess();
-              setAnimateNewestStamp(true);
+            if (previewRes.status === "READY_TO_CLAIM") {
+              setPendingClaim({ initData: rawInitData, startParam });
             } else if (
-              tapRes.status === "BURST_LIMIT_REACHED" ||
-              tapRes.status === "COOLDOWN_ACTIVE"
+              previewRes.status === "BURST_LIMIT_REACHED" ||
+              previewRes.status === "COOLDOWN_ACTIVE"
             ) {
               hapticWarning();
             }
 
-            if (tapRes.status === "CARD_UNASSIGNED") {
+            if (previewRes.status === "CARD_UNASSIGNED") {
               setUnassignedContext(
-                tapRes.bind_context ?? { can_bind: false, uid_hex: null, shops: [] },
+                previewRes.bind_context ?? { can_bind: false, uid_hex: null, shops: [] },
               );
               setLoading(false);
               return;
             }
 
-            if (tapRes.shop && tapRes.card) {
-              setSelectedShop(tapRes.shop);
-              setSelectedCard(tapRes.card);
-              if (isUnexpired(tapRes.active_redemption)) {
-                setActiveRedemption(tapRes.active_redemption);
-                setRedemptionModalMode("countdown");
+            if (previewRes.shop && previewRes.card) {
+              setSelectedShop(previewRes.shop);
+              setSelectedCard(previewRes.card);
+              if (isUnexpired(previewRes.active_redemption)) {
+                setActiveRedemption(previewRes.active_redemption);
+                if (previewRes.status !== "READY_TO_CLAIM") {
+                  setRedemptionModalMode("countdown");
+                }
               }
               setLoading(false);
               // Populate multi-shop wallet & quests in background
               await Promise.all([
                 refreshWalletList().catch(() => []),
-                loadShopDetails(tapRes.shop.slug, false),
+                loadShopDetails(previewRes.shop.slug, false),
                 authWithTelegram(rawInitData)
                   .then((authRes) => {
                     if (!cancelled) {
@@ -228,12 +254,81 @@ export function CustomerWallet({ onNavigate }: CustomerWalletProps) {
 
   async function handleSelectShop(item: WalletCardItem) {
     hapticLight();
+    setPendingClaim(null);
+    setClaimError(null);
     setTapStatus(null);
     setRetryAfterSeconds(null);
     setAnimateNewestStamp(false);
     setSelectedShop(item.shop);
     setSelectedCard(item.card);
     await loadShopDetails(item.shop.slug, true);
+  }
+
+  const ensureBotWriteAccess = useCallback(async () => {
+    if (botWriteAccess) return;
+    try {
+      const granted = await requestBotWriteAccess();
+      if (granted) {
+        setBotWriteAccess(true);
+        await updateWriteAccess(true).catch(() => undefined);
+      }
+    } catch {
+      // Best-effort prompt; never block stamp claiming
+    }
+  }, [botWriteAccess]);
+
+  async function handleClaimStamp() {
+    if (!pendingClaim || claimingStamp) return;
+    setClaimingStamp(true);
+    setClaimError(null);
+    hapticLight();
+
+    try {
+      await ensureBotWriteAccess();
+      const tapRes = await submitTap(pendingClaim.initData, pendingClaim.startParam);
+
+      setPendingClaim(null);
+      setTapStatus(tapRes.status);
+      setRetryAfterSeconds(tapRes.retry_after_seconds);
+      if (tapRes.shop) setSelectedShop(tapRes.shop);
+      if (tapRes.card) {
+        setSelectedCard(tapRes.card);
+        if (tapRes.shop) {
+          const updatedShop = tapRes.shop;
+          const updatedCard = tapRes.card;
+          setWallet((prev) =>
+            prev.map((w) => (w.shop.id === updatedShop.id ? { ...w, card: updatedCard } : w)),
+          );
+        }
+      }
+
+      if (tapRes.status === "STAMPED" || tapRes.status === "REWARD_EARNED") {
+        hapticSuccess();
+        setAnimateNewestStamp(true);
+        closeTimerRef.current = window.setTimeout(() => {
+          closeMiniApp();
+        }, 700);
+      } else if (
+        tapRes.status === "BURST_LIMIT_REACHED" ||
+        tapRes.status === "COOLDOWN_ACTIVE"
+      ) {
+        hapticWarning();
+      }
+    } catch (err) {
+      hapticWarning();
+      if (err instanceof ApiClientError) {
+        if (err.code === "INIT_DATA_EXPIRED") {
+          setPendingClaim(null);
+          setFatalError({ code: err.code, message: err.message });
+          return;
+        }
+        setClaimError(err.message);
+      } else {
+        setClaimError("Could not claim stamp right now. Please try again.");
+      }
+    } finally {
+      setClaimingStamp(false);
+    }
   }
 
   async function handleConfirmRedeem() {
@@ -290,8 +385,10 @@ export function CustomerWallet({ onNavigate }: CustomerWalletProps) {
     }
   }
 
-  const pageBg = selectedShop?.theme_json.bg_color || "#FAFAFA";
-  const accentColor = selectedShop?.theme_json.accent_color || "#E05A2B";
+  const selectedDesign = resolveCardDesign(selectedShop?.theme_json);
+  const pageBg = selectedDesign.bgColor;
+  const accentColor = selectedDesign.accentColor;
+  const accentTextColor = selectedDesign.accentTextColor;
   const canOpenMerchant =
     Boolean(userProfile?.is_platform_admin) || (userProfile?.admin_shop_ids.length ?? 0) > 0;
   const canOpenPlatform = Boolean(userProfile?.is_platform_admin);
@@ -387,8 +484,11 @@ export function CustomerWallet({ onNavigate }: CustomerWalletProps) {
                   <span>{item.shop.name}</span>
                   {item.card.rewards_available > 0 && (
                     <span
-                      className="rounded-full px-1.5 py-0.5 font-mono text-[10px] text-white"
-                      style={{ backgroundColor: item.shop.theme_json.accent_color || "#E05A2B" }}
+                      className="rounded-full px-1.5 py-0.5 font-mono text-[10px]"
+                      style={{
+                        backgroundColor: resolveCardDesign(item.shop.theme_json).accentColor,
+                        color: resolveCardDesign(item.shop.theme_json).accentTextColor,
+                      }}
                     >
                       {item.card.rewards_available}
                     </span>
@@ -430,6 +530,9 @@ export function CustomerWallet({ onNavigate }: CustomerWalletProps) {
                 setRedeemError(null);
                 setRedemptionModalMode("confirm");
               }}
+              onClaimStamp={pendingClaim ? () => void handleClaimStamp() : undefined}
+              claimingStamp={claimingStamp}
+              claimError={claimError}
             />
 
             {/* Bonus Quests */}
@@ -444,7 +547,9 @@ export function CustomerWallet({ onNavigate }: CustomerWalletProps) {
                     shopSlug={selectedShop.slug}
                     quest={quest}
                     accentColor={accentColor}
+                    accentTextColor={accentTextColor}
                     currentVisits={selectedCard.verified_visits_count}
+                    onBeforeClaim={ensureBotWriteAccess}
                     onQuestUpdated={handleQuestUpdated}
                     onQuestClaimed={handleQuestClaimed}
                   />
@@ -488,6 +593,7 @@ export function CustomerWallet({ onNavigate }: CustomerWalletProps) {
           shopName={selectedShop.name}
           rewardTitle={selectedShop.reward_title}
           accentColor={accentColor}
+          accentTextColor={accentTextColor}
           activeRedemption={activeRedemption}
           submitting={redeemBusy}
           errorMsg={redeemError}

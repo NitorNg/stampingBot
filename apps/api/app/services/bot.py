@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -13,13 +15,43 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.models import MerchantMagicLink, ShopAdmin, User
+from app.services.card_renderer import render_stamp_card_png
 
 logger = logging.getLogger(__name__)
 MAGIC_LINK_TTL_SECONDS = 300
 
+# Commands shown in Telegram's "/" suggestion menu (/admin intentionally omitted)
+PUBLIC_BOT_COMMANDS: list[dict[str, str]] = [
+    {"command": "start", "description": "Start and view wallet info"},
+    {"command": "id", "description": "Show your Telegram ID"},
+    {"command": "merchant", "description": "Get a 1-time Merchant Admin login link"},
+]
+
 
 def hash_opaque_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+async def sync_telegram_bot_commands(
+    bot_token: str,
+    *,
+    client: httpx.AsyncClient | None = None,
+) -> int:
+    """Register public slash commands in Telegram's '/' menu (excludes /admin)."""
+    url = f"https://api.telegram.org/bot{bot_token}/setMyCommands"
+    payload = {"commands": PUBLIC_BOT_COMMANDS}
+    try:
+        if client is not None:
+            resp = await client.post(url, json=payload, timeout=5.0)
+        else:
+            async with httpx.AsyncClient(timeout=5.0) as owned_client:
+                resp = await owned_client.post(url, json=payload)
+        if resp.status_code >= 400:
+            logger.warning("Telegram setMyCommands failed status=%s", resp.status_code)
+        return resp.status_code
+    except httpx.HTTPError as exc:
+        logger.warning("Telegram setMyCommands transport error: %s", exc)
+        return 0
 
 
 async def send_telegram_message(
@@ -53,6 +85,44 @@ async def send_telegram_message(
         return 0
 
 
+async def send_telegram_photo(
+    bot_token: str,
+    chat_id: int,
+    photo_bytes: bytes,
+    caption: str,
+    *,
+    reply_markup: dict[str, Any] | None = None,
+    filename: str = "stamp-card.png",
+    client: httpx.AsyncClient | None = None,
+) -> int:
+    """Send a Telegram Bot API photo, swallowing 403 Forbidden & transport errors.
+
+    Returns HTTP status code (or 0 on transport failure).
+    """
+    url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
+    data: dict[str, str] = {"chat_id": str(chat_id), "caption": caption}
+    if reply_markup is not None:
+        data["reply_markup"] = json.dumps(reply_markup)
+    files = {"photo": (filename, photo_bytes, "image/png")}
+
+    try:
+        if client is not None:
+            resp = await client.post(url, data=data, files=files, timeout=10.0)
+        else:
+            async with httpx.AsyncClient(timeout=10.0) as owned_client:
+                resp = await owned_client.post(url, data=data, files=files)
+        if resp.status_code == 403:
+            logger.info("Telegram sendPhoto 403 Forbidden for chat_id=%s (swallowed)", chat_id)
+        elif resp.status_code >= 400:
+            logger.warning(
+                "Telegram sendPhoto failed status=%s chat_id=%s", resp.status_code, chat_id
+            )
+        return resp.status_code
+    except httpx.HTTPError as exc:
+        logger.warning("Telegram sendPhoto transport error for chat_id=%s: %s", chat_id, exc)
+        return 0
+
+
 async def send_stamp_receipt_background(
     *,
     bot_token: str,
@@ -63,16 +133,59 @@ async def send_stamp_receipt_background(
     stamps_required: int,
     rewards_available: int,
     reward_title: str,
+    theme_json: dict[str, Any] | None = None,
+    total_stamps_earned: int = 0,
+    stamps_delta: int = 1,
+    app_base_url: str = "",
 ) -> None:
-    """Post-commit background task for optional Telegram Bot stamp receipt."""
+    """Post-commit background task rendering and sending the stamped card PNG to Telegram."""
+    delta = max(1, stamps_delta)
     if status == "REWARD_EARNED":
-        msg = (
-            f"{shop_name}: You earned a {reward_title}! "
-            f"Rewards available: {rewards_available} (stamps: {stamps}/{stamps_required})."
+        caption = (
+            f"{shop_name}: You unlocked a {reward_title}! "
+            f"Rewards ready: {rewards_available}."
         )
     else:
-        msg = f"{shop_name}: +1 stamp! Progress: {stamps}/{stamps_required}."
-    await send_telegram_message(bot_token, telegram_id, msg)
+        stamp_word = "stamp" if delta == 1 else "stamps"
+        caption = (
+            f"{shop_name}: +{delta} {stamp_word}! "
+            f"Progress: {stamps}/{stamps_required}."
+        )
+
+    reply_markup: dict[str, Any] | None = None
+    clean_base = app_base_url.strip().rstrip("/")
+    if clean_base.startswith("https://"):
+        reply_markup = {
+            "inline_keyboard": [
+                [{"text": "Open Loyalty Wallet", "web_app": {"url": clean_base}}]
+            ]
+        }
+
+    try:
+        photo_bytes = await asyncio.to_thread(
+            render_stamp_card_png,
+            shop_name=shop_name,
+            reward_title=reward_title,
+            theme_json=theme_json,
+            stamps=stamps,
+            stamps_required=stamps_required,
+            rewards_available=rewards_available,
+            total_stamps_earned=total_stamps_earned,
+            status=status,
+            stamps_delta=delta,
+        )
+    except (OSError, ValueError, RuntimeError) as exc:  # pragma: no cover - defensive fallback
+        logger.warning("Failed to render stamp card PNG, falling back to text: %s", exc)
+        await send_telegram_message(bot_token, telegram_id, caption)
+        return
+
+    await send_telegram_photo(
+        bot_token,
+        telegram_id,
+        photo_bytes,
+        caption,
+        reply_markup=reply_markup,
+    )
 
 
 async def handle_telegram_webhook_update(
@@ -83,7 +196,7 @@ async def handle_telegram_webhook_update(
     now: datetime | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> str | None:
-    """Process Telegram webhook /start and /admin commands. Returns reply text if sent."""
+    """Process Telegram webhook /start, /id, /merchant, and /admin commands. Returns reply text if sent."""
     message = update.get("message")
     if not isinstance(message, dict):
         return None
@@ -142,7 +255,7 @@ async def handle_telegram_webhook_update(
         )
         return reply
 
-    if command == "/admin":
+    if command == "/merchant":
         admin_shop = (
             await session.execute(
                 select(ShopAdmin.shop_id).where(ShopAdmin.telegram_id == telegram_id).limit(1)
@@ -169,6 +282,33 @@ async def handle_telegram_webhook_update(
         base = settings.app_base_url.rstrip("/")
         login_url = f"{base}/admin?magic={raw_token}"
         reply = f"Your 1-time Merchant Admin login link (valid 5 minutes):\n{login_url}"
+        await send_telegram_message(
+            settings.telegram_bot_token, telegram_id, reply, client=http_client
+        )
+        return reply
+
+    if command == "/admin":
+        if not user.is_platform_admin:
+            reply = "This command is restricted to platform administrators."
+            await session.commit()
+            await send_telegram_message(
+                settings.telegram_bot_token, telegram_id, reply, client=http_client
+            )
+            return reply
+
+        raw_token = secrets.token_urlsafe(32)
+        session.add(
+            MerchantMagicLink(
+                telegram_id=telegram_id,
+                token_hash=hash_opaque_token(raw_token),
+                expires_at=ts_now + timedelta(seconds=MAGIC_LINK_TTL_SECONDS),
+            )
+        )
+        await session.commit()
+
+        base = settings.app_base_url.rstrip("/")
+        login_url = f"{base}/platform?magic={raw_token}"
+        reply = f"Your 1-time Platform Admin login link (valid 5 minutes):\n{login_url}"
         await send_telegram_message(
             settings.telegram_bot_token, telegram_id, reply, client=http_client
         )
