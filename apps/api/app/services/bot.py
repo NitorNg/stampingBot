@@ -281,7 +281,7 @@ async def handle_telegram_webhook_update(
 
         base = settings.app_base_url.rstrip("/")
         login_url = f"{base}/admin?magic={raw_token}"
-        reply = f"Here is your merchant admin link (valid 5 minutes):\n{login_url}"
+        reply = f"Here is your merchant link:\n{login_url}"
         await send_telegram_message(
             settings.telegram_bot_token, telegram_id, reply, client=http_client
         )
@@ -308,7 +308,7 @@ async def handle_telegram_webhook_update(
 
         base = settings.app_base_url.rstrip("/")
         login_url = f"{base}/platform?magic={raw_token}"
-        reply = f"Here is your platform admin link (valid 5 minutes):\n{login_url}"
+        reply = f"Here is your platform admin link:\n{login_url}"
         await send_telegram_message(
             settings.telegram_bot_token, telegram_id, reply, client=http_client
         )
