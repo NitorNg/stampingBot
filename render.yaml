@@ -27,7 +27,7 @@ services:
       - key: TELEGRAM_BOT_USERNAME
         sync: false
       - key: TELEGRAM_WEBHOOK_SECRET
-        generateValue: true
+        sync: false  # Must match [A-Za-z0-9_-] for Telegram setWebhook (not base64)
       - key: PLATFORM_ADMIN_TELEGRAM_IDS
         sync: false
       - key: SDM_META_KEYS_JSON

@@ -630,6 +630,15 @@ async def test_webhook_magic_link_bot_403_and_dev_endpoint_gating(
         )
         assert r_start.status_code == 200
 
+        # /id replies with numeric Telegram ID
+        r_id = await client.post(
+            "/api/v1/telegram/webhook",
+            headers={"X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET},
+            json={"message": {"text": "/id", "from": {"id": OWNER_ID, "username": "owner"}}},
+        )
+        assert r_id.status_code == 200
+        assert sent_messages[-1] == (OWNER_ID, f"Your Telegram ID: {OWNER_ID}")
+
         # /admin issues 1-time magic link
         r_admin = await client.post(
             "/api/v1/telegram/webhook",

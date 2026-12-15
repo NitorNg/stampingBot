@@ -134,6 +134,14 @@ async def handle_telegram_webhook_update(
         )
         return reply
 
+    if command == "/id":
+        reply = f"Your Telegram ID: {telegram_id}"
+        await session.commit()
+        await send_telegram_message(
+            settings.telegram_bot_token, telegram_id, reply, client=http_client
+        )
+        return reply
+
     if command == "/admin":
         admin_shop = (
             await session.execute(
