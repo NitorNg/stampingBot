@@ -336,10 +336,10 @@ async def _handle_nfc_tap(
             break
 
     if matched_card is None or matched_picc is None:
-        raise LedgerError(400, "INVALID_NFC_PAYLOAD", "Invalid NFC card or SDMMAC signature")
+        raise LedgerError(400, "INVALID_NFC_PAYLOAD", "Invalid card or signature")
 
     if matched_card.status == "REVOKED":
-        raise LedgerError(400, "CARD_REVOKED", "This NFC card has been revoked")
+        raise LedgerError(400, "CARD_REVOKED", "This card has been revoked")
 
     if matched_card.status == "UNASSIGNED" or matched_card.shop_id is None:
         bindable_shops: list[Shop] = []

@@ -581,7 +581,7 @@ export function CustomerWallet({ onNavigate }: CustomerWalletProps) {
           <div className="rounded-2xl border border-[#E4E4E7] bg-white p-8 text-center">
             <h1 className="text-base font-bold text-[#111111]">Your Café Wallet is Empty</h1>
             <p className="mt-2 text-sm text-[#52525B]">
-              Tap the NFC card at any participating café counter to collect your first stamp.
+              Tap the card at any participating café counter to collect your first stamp.
             </p>
           </div>
         )}

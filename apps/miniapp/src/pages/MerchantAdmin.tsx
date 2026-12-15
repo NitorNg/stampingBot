@@ -373,7 +373,7 @@ export function MerchantAdmin({ onNavigate }: MerchantAdminProps) {
                   ["analytics", "Analytics"],
                   ["theme", "Theme & Rules"],
                   ["quests", "Growth Quests"],
-                  ["cards", `NFC Cards (${cards.length})`],
+                  ["cards", `Cards (${cards.length})`],
                   ["kiosk", "Barista Kiosk"],
                 ] as const
               ).map(([key, label]) => (
@@ -749,11 +749,11 @@ export function MerchantAdmin({ onNavigate }: MerchantAdminProps) {
                 </div>
 
                 <div className="rounded-2xl border border-[#E4E4E7] bg-white p-5">
-                  <h2 className="text-sm font-bold">Assigned NFC Cards</h2>
+                  <h2 className="text-sm font-bold">Assigned Cards</h2>
                   <div className="mt-3 space-y-2.5">
                     {cards.length === 0 ? (
                       <p className="text-xs text-[#71717A]">
-                        No NFC cards bound yet. Tap an unassigned card on your phone to bind in 5 seconds.
+                        No cards bound yet. Tap an unassigned card on your phone to bind in 5 seconds.
                       </p>
                     ) : (
                       cards.map((card) => (

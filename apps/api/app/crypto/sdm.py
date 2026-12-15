@@ -41,16 +41,16 @@ class MockTapPayload:
 def parse_nfc_start_param(start_param: str) -> tuple[bytes, bytes]:
     """Parse '<32-hex-picc>_<16-hex-cmac>' into raw (16B enc_picc, 8B cmac)."""
     if len(start_param) != 49 or start_param[32] != "_":
-        raise SdmCryptoError("Invalid NFC start_param format")
+        raise SdmCryptoError("Invalid card payload format")
     picc_hex = start_param[:32]
     cmac_hex = start_param[33:]
     try:
         enc_picc = bytes.fromhex(picc_hex)
         provided_cmac = bytes.fromhex(cmac_hex)
     except ValueError as exc:
-        raise SdmCryptoError("Non-hex characters in NFC start_param") from exc
+        raise SdmCryptoError("Invalid characters in card payload") from exc
     if len(enc_picc) != 16 or len(provided_cmac) != 8:
-        raise SdmCryptoError("Unexpected decoded NFC payload lengths")
+        raise SdmCryptoError("Unexpected card payload length")
     return enc_picc, provided_cmac
 
 

@@ -260,7 +260,7 @@ export function PlatformAdmin({ onNavigate }: PlatformAdminProps) {
         {/* Global NFC Card Inventory */}
         <section className="rounded-2xl border border-[#E4E4E7] bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-bold">NFC Card Inventory ({cards.length})</h2>
+            <h2 className="text-sm font-bold">Card Inventory ({cards.length})</h2>
             <div className="flex gap-1.5">
               {(["ALL", "UNASSIGNED", "ACTIVE", "REVOKED"] as const).map((status) => (
                 <button

@@ -25,7 +25,7 @@ export function CardBindSheet({ bindContext, onNavigateAdmin }: CardBindSheetPro
           </span>
           <h1 className="mt-3 text-lg font-bold text-[#111111]">Card Not Activated Yet</h1>
           <p className="mt-2 text-sm text-[#52525B]">
-            This NFC card has not been linked to a café yet. Please ask the barista for assistance.
+            This card has not been linked to a café yet. Please ask the barista for assistance.
           </p>
         </div>
       </main>
@@ -88,7 +88,7 @@ export function CardBindSheet({ bindContext, onNavigateAdmin }: CardBindSheetPro
         <span className="inline-block rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-2 py-0.5 font-mono text-[11px] font-semibold uppercase text-[#52525B]">
           1-Tap Card Onboarding
         </span>
-        <h1 className="mt-3 text-lg font-bold text-[#111111]">Bind NFC Card to Shop</h1>
+        <h1 className="mt-3 text-lg font-bold text-[#111111]">Bind Card to Shop</h1>
         <p className="mt-1 text-xs text-[#52525B]">
           Verified NTAG 424 DNA UID:{" "}
           <span className="font-mono font-semibold text-[#111111]">{bindContext.uid_hex}</span>

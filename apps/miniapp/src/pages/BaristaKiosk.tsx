@@ -135,10 +135,10 @@ export function BaristaKiosk() {
           {/* Backup Rotating 30s QR Code */}
           <section className="flex flex-col items-center rounded-2xl border border-[#E4E4E7] bg-white p-6 text-center">
             <h2 className="text-sm font-bold uppercase tracking-wider text-[#111111]">
-              Non-NFC Backup Stamp QR
+              Backup Stamp QR
             </h2>
             <p className="mt-1 text-xs text-[#52525B]">
-              Customers without NFC scan this rotating code in their camera.
+              Customers who can&apos;t tap the card can scan this rotating code in their camera.
             </p>
 
             <div className="mt-5 rounded-xl border-2 border-[#111111] bg-white p-3">
